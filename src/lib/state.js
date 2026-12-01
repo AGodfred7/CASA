@@ -162,13 +162,21 @@ function mergeNotifs(serverList, clientList, slug) {
   return others.concat(mine);
 }
 
-export function filterPayload(payload, slug) {
+export function filterPayload(payload, slug, role = "member") {
   const out = clone(payload || {});
   for (const key of PRIVATE_KEYS) {
     if (Array.isArray(out[key])) out[key] = out[key].filter((item) => !isPrivateOther(item, slug));
   }
   if (Array.isArray(out.notifs)) {
     out.notifs = out.notifs.filter((n) => Array.isArray(n.to) && n.to.includes(slug));
+  }
+  if (Array.isArray(out.invites) && role !== "admin") {
+    out.invites = out.invites.map((invite) => {
+      const safe = { ...invite };
+      delete safe.token;
+      delete safe.url;
+      return safe;
+    });
   }
   return out;
 }
@@ -186,8 +194,9 @@ export function mergePayload(serverPayload, clientPayload, slug, role = "member"
   next.notifs = mergeNotifs(server.notifs, client.notifs, slug);
 
   // Auth and membership live in Postgres — never trust the client blob for these.
+  // Invite tokens stay in the invites table only; do not persist secrets in family_state.
   next.members = Array.isArray(server.members) ? clone(server.members) : [];
-  next.invites = Array.isArray(server.invites) ? clone(server.invites) : [];
+  next.invites = [];
   next.sessions = Array.isArray(server.sessions) ? clone(server.sessions) : [];
 
   if (role === "admin") {
@@ -239,22 +248,28 @@ export function membersForClient(rows, payload) {
   return fromDb.concat(children);
 }
 
-export function invitesForClient(rows, origin) {
+export function invitesForClient(rows, origin, { includeSecrets = false } = {}) {
   const today = todayRome();
   return rows
     .filter((i) => i.status !== "accepted")
-    .map((i) => ({
-      id: i.id,
-      email: i.email,
-      role: i.role,
-      exp: asISODate(i.exp),
-      status: asISODate(i.exp) < today && i.status === "pending" ? "expired" : i.status,
-      token: i.token,
-      url: origin ? `${origin}/invito/${encodeURIComponent(i.token)}` : "",
-    }));
+    .map((i) => {
+      const base = {
+        id: i.id,
+        email: i.email,
+        role: i.role,
+        exp: asISODate(i.exp),
+        status: asISODate(i.exp) < today && i.status === "pending" ? "expired" : i.status,
+      };
+      if (!includeSecrets) return base;
+      return {
+        ...base,
+        token: i.token,
+        url: origin ? `${origin}/invito/${encodeURIComponent(i.token)}` : "",
+      };
+    });
 }
 
-export async function hydratePayload(payload, familyId, origin) {
+export async function hydratePayload(payload, familyId, origin, { role = "member" } = {}) {
   const [members, invites, family] = await Promise.all([
     listMembers(familyId),
     listInvites(familyId),
@@ -262,7 +277,7 @@ export async function hydratePayload(payload, familyId, origin) {
   ]);
   const next = clone(payload || {});
   next.members = membersForClient(members, next);
-  next.invites = invitesForClient(invites, origin);
+  next.invites = invitesForClient(invites, origin, { includeSecrets: role === "admin" });
   next.settings = Object.assign({}, next.settings || {}, {
     family: family[0]?.name || next.settings?.family || "Famiglia",
     code: family[0]?.code,
