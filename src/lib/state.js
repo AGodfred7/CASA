@@ -61,7 +61,106 @@ function isPrivateOther(item, slug) {
   return item && item.vis === "me" && item.owner && item.owner !== slug;
 }
 
+const ITEM_KEYS = ["mov", "events", "tasks", "lists", "docs", "accounts", "trash", "goals", "bills", "occ"];
 const PRIVATE_KEYS = ["mov", "events", "tasks", "lists", "docs", "accounts", "trash", "goals"];
+
+function itemOwner(item) {
+  if (!item || typeof item !== "object") return null;
+  if (typeof item.owner === "string" && item.owner) return item.owner;
+  return null;
+}
+
+function canUpdateItem(item, slug, role) {
+  if (!item || typeof item !== "object") return false;
+  const owner = itemOwner(item);
+  // «Solo io» is never writable by another member, including admins.
+  if (item.vis === "me") return owner === slug;
+  if (owner === slug || role === "admin") return true;
+  // Unowned shared household rows may be edited in place by any member.
+  return !owner;
+}
+
+function canDeleteItem(item, slug, role) {
+  if (!item || typeof item !== "object") return false;
+  const owner = itemOwner(item);
+  if (item.vis === "me") return owner === slug;
+  if (role === "admin") return true;
+  return owner === slug;
+}
+
+function canCreateItem(item, slug, role) {
+  if (!item || typeof item !== "object" || !item.id) return false;
+  if (item.vis === "me") return itemOwner(item) === slug;
+  const owner = itemOwner(item);
+  if (!owner || owner === slug) return true;
+  return role === "admin";
+}
+
+function normalizeIncoming(item, slug, role, existing) {
+  const next = clone(item);
+  if (next.vis === "me") {
+    next.owner = slug;
+    return next;
+  }
+  if (existing) {
+    const prevOwner = itemOwner(existing);
+    if (prevOwner && role !== "admin") next.owner = prevOwner;
+    else if (!next.owner && prevOwner) next.owner = prevOwner;
+  } else if (!next.owner) {
+    next.owner = slug;
+  } else if (next.owner !== slug && role !== "admin") {
+    next.owner = slug;
+  }
+  return next;
+}
+
+function indexById(list) {
+  const map = new Map();
+  if (!Array.isArray(list)) return map;
+  for (const item of list) {
+    if (item && item.id != null) map.set(String(item.id), item);
+  }
+  return map;
+}
+
+function mergeItemArray(serverList, clientList, slug, role) {
+  const serverMap = indexById(serverList);
+  const clientMap = indexById(clientList);
+  const out = [];
+  const seen = new Set();
+
+  for (const [id, serverItem] of serverMap) {
+    seen.add(id);
+    if (clientMap.has(id)) {
+      if (canUpdateItem(serverItem, slug, role)) {
+        out.push(normalizeIncoming(clientMap.get(id), slug, role, serverItem));
+      } else {
+        out.push(clone(serverItem));
+      }
+      continue;
+    }
+    if (canDeleteItem(serverItem, slug, role)) continue;
+    out.push(clone(serverItem));
+  }
+
+  for (const [id, clientItem] of clientMap) {
+    if (seen.has(id)) continue;
+    if (!canCreateItem(clientItem, slug, role)) continue;
+    out.push(normalizeIncoming(clientItem, slug, role, null));
+  }
+
+  return out;
+}
+
+function mergeNotifs(serverList, clientList, slug) {
+  const others = Array.isArray(serverList)
+    ? serverList.filter((n) => !Array.isArray(n.to) || !n.to.includes(slug))
+    : [];
+  const mine = Array.isArray(clientList)
+    ? clientList.filter((n) => Array.isArray(n.to) && n.to.includes(slug))
+    : [];
+  return others.concat(mine);
+}
 
 export function filterPayload(payload, slug) {
   const out = clone(payload || {});
@@ -74,23 +173,39 @@ export function filterPayload(payload, slug) {
   return out;
 }
 
-export function mergePayload(serverPayload, clientPayload, slug) {
+export function mergePayload(serverPayload, clientPayload, slug, role = "member") {
   const server = serverPayload && typeof serverPayload === "object" ? serverPayload : {};
   const client = clientPayload && typeof clientPayload === "object" ? clientPayload : {};
-  const next = clone(client);
+  const next = clone(server);
   next.v = DATA_V;
-  for (const key of PRIVATE_KEYS) {
-    const others = Array.isArray(server[key]) ? server[key].filter((item) => isPrivateOther(item, slug)) : [];
-    const mine = Array.isArray(client[key]) ? client[key].filter((item) => !isPrivateOther(item, slug)) : [];
-    next[key] = others.concat(mine);
+
+  for (const key of ITEM_KEYS) {
+    next[key] = mergeItemArray(server[key], client[key], slug, role);
   }
-  const otherNotifs = Array.isArray(server.notifs)
-    ? server.notifs.filter((n) => !Array.isArray(n.to) || !n.to.includes(slug))
-    : [];
-  const myNotifs = Array.isArray(client.notifs)
-    ? client.notifs.filter((n) => Array.isArray(n.to) && n.to.includes(slug))
-    : [];
-  next.notifs = otherNotifs.concat(myNotifs);
+
+  next.notifs = mergeNotifs(server.notifs, client.notifs, slug);
+
+  // Auth and membership live in Postgres — never trust the client blob for these.
+  next.members = Array.isArray(server.members) ? clone(server.members) : [];
+  next.invites = Array.isArray(server.invites) ? clone(server.invites) : [];
+  next.sessions = Array.isArray(server.sessions) ? clone(server.sessions) : [];
+
+  if (role === "admin") {
+    if (client.cats && Array.isArray(client.cats)) next.cats = clone(client.cats);
+    if (client.budgets && typeof client.budgets === "object") next.budgets = clone(client.budgets);
+    if (client.history && Array.isArray(client.history)) next.history = clone(client.history);
+    if (client.settings && typeof client.settings === "object") {
+      next.settings = Object.assign({}, server.settings || {}, clone(client.settings));
+    }
+    if (Array.isArray(client.csvSample)) next.csvSample = clone(client.csvSample);
+  } else {
+    next.cats = Array.isArray(server.cats) ? clone(server.cats) : DEFAULT_CATS;
+    next.budgets = server.budgets && typeof server.budgets === "object" ? clone(server.budgets) : {};
+    next.history = Array.isArray(server.history) ? clone(server.history) : [];
+    next.settings = server.settings && typeof server.settings === "object" ? clone(server.settings) : {};
+    next.csvSample = Array.isArray(server.csvSample) ? clone(server.csvSample) : [];
+  }
+
   return next;
 }
 

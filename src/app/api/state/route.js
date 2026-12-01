@@ -35,7 +35,10 @@ export async function PUT(request) {
   const row = await loadState(auth.viewer.familyId);
   if (!row) return error(404, "Dati della famiglia non trovati.");
   const clientVersion = Number(body.version);
-  if (Number.isFinite(clientVersion) && clientVersion !== row.version) {
+  if (!Number.isFinite(clientVersion)) {
+    return error(400, "Versione obbligatoria.");
+  }
+  if (clientVersion !== row.version) {
     const hydrated = await hydratePayload(row.payload, auth.viewer.familyId, originOf(request));
     return json(
       {
@@ -47,7 +50,7 @@ export async function PUT(request) {
       409,
     );
   }
-  const merged = mergePayload(row.payload, body.data, auth.viewer.slug);
+  const merged = mergePayload(row.payload, body.data, auth.viewer.slug, auth.viewer.role);
   const nextVersion = row.version + 1;
   await saveState(auth.viewer.familyId, nextVersion, merged);
   const hydrated = await hydratePayload(merged, auth.viewer.familyId, originOf(request));
