@@ -1,26 +1,25 @@
-# CASA
+# Casa — Family Operating System
 
-CASA is a family home-base app for shared chores, shopping, plans, and house notes.
+App della famiglia (Oggi, Finanze, Calendario, Liste, Famiglia) con dati condivisi su Postgres.
 
-A sample household loads automatically so you can try the flow immediately. Changes are saved in the browser; use **Reset sample** to restore the starter data.
+## Accesso
 
-## Features
+1. Apri il sito (pubblico: non serve un account Cursor).
+2. **Primo avvio:** «Primo avvio: crea la famiglia» — nome famiglia, il tuo nome, email, password (minimo 8 caratteri). La famiglia parte vuota.
+3. **Invito:** da Famiglia → Membri un amministratore invita un indirizzo email e copia il link `/invito/…`. Chi riceve il link sceglie nome e password e vede gli stessi dati condivisi.
+4. **Accessi successivi:** email e password sulla schermata Accedi.
 
-- **Home** — glance at open chores, counts, and house notes
-- **Chores** — assign and complete household tasks
-- **Shop** — shared grocery list with aisles
-- **Plans** — upcoming family events and notes
-- **People** — household members and open-chore counts
+Fuso `Europe/Rome`, importi in euro, date `GG/MM/AAAA`, settimana da lunedì. «Oggi» segue il calendario reale.
 
-## Run locally
+## Cosa non è ancora reale
+
+Collegamenti banca, sincronizzazione Google/Apple/Outlook, notifiche push, caricamento file/ricevute, recupero password via email.
+
+## Sviluppo
 
 ```bash
-npm install
-npm run dev
+env -u DATABASE_URL npm install
+env -u DATABASE_URL npm run dev
 ```
 
-Open [http://localhost:3847](http://localhost:3847).
-
-## Stack
-
-Next.js, TypeScript, Tailwind CSS, and shadcn-style UI primitives. Data persists in `localStorage` for this first slice (no account or database required).
+In locale i dati stanno in PGlite in memoria (si azzerano al riavvio). In produzione `publish-app` crea Postgres e imposta `DATABASE_URL`.
